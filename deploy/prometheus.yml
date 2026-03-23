@@ -1,0 +1,19 @@
+global:
+  scrape_interval: 5s
+
+scrape_configs:
+  - job_name: prometheus
+    static_configs:
+      - targets: ["localhost:9090"]
+
+  - job_name: order-api
+    static_configs:
+      - targets: ["host.docker.internal:8081"]
+
+  - job_name: payment-worker
+    static_configs:
+      - targets: ["host.docker.internal:8082"]
+
+  - job_name: notification-worker
+    static_configs:
+      - targets: ["host.docker.internal:8083"]
