@@ -1,0 +1,36 @@
+syntax = "proto3";
+
+package order.v1;
+
+option go_package = "orderflow/gen/order/v1;orderv1";
+
+message Order {
+  string id = 1;
+  string status = 2;
+  int64 amount_cents = 3;
+  string currency = 4;
+  string created_at = 5;
+}
+
+message CreateOrderRequest {
+  int64 amount_cents = 1;
+  string currency = 2;
+  string idempotency_key = 3;
+}
+
+message CreateOrderResponse {
+  Order order = 1;
+}
+
+message GetOrderRequest {
+  string id = 1;
+}
+
+message GetOrderResponse {
+  Order order = 1;
+}
+
+service OrderService {
+  rpc CreateOrder(CreateOrderRequest) returns (CreateOrderResponse);
+  rpc GetOrder(GetOrderRequest) returns (GetOrderResponse);
+}
