@@ -2,12 +2,26 @@ package main
 
 import (
 	"context"
+	"database/sql"
 	"log/slog"
+	"net"
 	"os"
 	"time"
 
+	orderv1 "orderflow/gen/order/v1"
 	"orderflow/internal/config"
+	"orderflow/internal/events"
+	"orderflow/internal/interceptor"
+	"orderflow/internal/kafka"
 	"orderflow/internal/lifecycle"
+	"orderflow/internal/order"
+	"orderflow/migrations"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+	_ "github.com/jackc/pgx/v5/stdlib"
+	"github.com/pressly/goose/v3"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/reflection"
 )
 
 func main() {
@@ -17,13 +31,74 @@ func main() {
 	ctx, stop := lifecycle.SignalContext()
 	defer stop()
 
+	if err := migrate(cfg.DBURL); err != nil {
+		slog.Error("migrate failed", "err", err)
+		os.Exit(1)
+	}
+
+	pool, err := pgxpool.New(context.Background(), cfg.DBURL)
+	if err != nil {
+		slog.Error("db connect failed", "err", err)
+		os.Exit(1)
+	}
+	defer pool.Close()
+
+	if err := kafka.EnsureTopics(context.Background(), cfg.KafkaBrokers,
+		events.TopicOrderCreated, events.TopicPaymentSucceeded,
+		events.TopicPaymentFailed, events.TopicPaymentDLQ); err != nil {
+		slog.Error("ensure topics failed", "err", err)
+		os.Exit(1)
+	}
+
+	producer := kafka.NewProducer(cfg.KafkaBrokers)
+	defer producer.Close()
+
+	svc := order.NewService(order.NewRepo(pool), producer)
+
+	grpcServer := grpc.NewServer(
+		grpc.ChainUnaryInterceptor(
+			interceptor.RecoveryInterceptor,
+			interceptor.LoggingInterceptor,
+		),
+	)
+	orderv1.RegisterOrderServiceServer(grpcServer, svc)
+	reflection.Register(grpcServer)
+
+	lis, err := net.Listen("tcp", cfg.GRPCAddr)
+	if err != nil {
+		slog.Error("listen failed", "err", err)
+		os.Exit(1)
+	}
+
 	shutdownOps := lifecycle.ServeOps(cfg.HTTPAddr)
-	slog.Info("order-api started (skeleton)", "http", cfg.HTTPAddr)
+
+	go func() {
+		slog.Info("order-api listening", "grpc", cfg.GRPCAddr, "http", cfg.HTTPAddr)
+		if err := grpcServer.Serve(lis); err != nil {
+			slog.Error("serve failed", "err", err)
+			os.Exit(1)
+		}
+	}()
 
 	<-ctx.Done()
 	slog.Info("order-api shutting down")
 
+	grpcServer.GracefulStop()
 	sctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	shutdownOps(sctx)
+}
+
+func migrate(dbURL string) error {
+	sqlDB, err := sql.Open("pgx", dbURL)
+	if err != nil {
+		return err
+	}
+	defer sqlDB.Close()
+
+	goose.SetBaseFS(migrations.FS)
+	if err := goose.SetDialect("postgres"); err != nil {
+		return err
+	}
+	return goose.Up(sqlDB, ".")
 }
