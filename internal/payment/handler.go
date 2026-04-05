@@ -64,22 +64,53 @@ func (h *Handler) process(ctx context.Context, ev events.OrderCreated) error {
 	}
 
 	if err := h.charger.Charge(ctx, ev.OrderID, ev.AmountCents); err != nil {
-		slog.Warn("charge failed", "order_id", ev.OrderID, "err", err)
-		return h.finish(ctx, id, ev.OrderID, order.StatusFailed, events.TopicPaymentFailed, events.TypePaymentFailed, false)
+		slog.Warn("charge failed, routing to DLQ", "order_id", ev.OrderID, "err", err)
+		return h.fail(ctx, id, ev, err)
 	}
-	return h.finish(ctx, id, ev.OrderID, order.StatusPaid, events.TopicPaymentSucceeded, events.TypePaymentSucceeded, true)
+	return h.succeed(ctx, id, ev)
 }
 
-func (h *Handler) finish(ctx context.Context, id uuid.UUID, orderID, status, topic, evType string, success bool) error {
-	transitioned, err := h.repo.SetStatus(ctx, id, status)
+func (h *Handler) succeed(ctx context.Context, id uuid.UUID, ev events.OrderCreated) error {
+	ok, err := h.repo.SetStatus(ctx, id, order.StatusPaid)
 	if err != nil {
 		return err
 	}
-	if !transitioned {
-		slog.Info("order already terminal, skipping publish", "order_id", orderID)
+	if !ok {
+		slog.Info("order already terminal, skipping", "order_id", ev.OrderID)
 		return nil
 	}
+	return h.publishResult(ctx, events.TopicPaymentSucceeded, events.TypePaymentSucceeded, ev.OrderID, true)
+}
 
+func (h *Handler) fail(ctx context.Context, id uuid.UUID, ev events.OrderCreated, cause error) error {
+	ok, err := h.repo.SetStatus(ctx, id, order.StatusFailed)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		slog.Info("order already terminal, skipping", "order_id", ev.OrderID)
+		return nil
+	}
+	if err := h.publishResult(ctx, events.TopicPaymentFailed, events.TypePaymentFailed, ev.OrderID, false); err != nil {
+		return err
+	}
+	return h.toDLQ(ctx, ev, cause)
+}
+
+func (h *Handler) toDLQ(ctx context.Context, ev events.OrderCreated, cause error) error {
+	payload, err := json.Marshal(ev)
+	if err != nil {
+		return err
+	}
+	headers := map[string]string{
+		"event_id":   ev.EventID,
+		"event_type": events.TypeOrderCreated,
+		"error":      cause.Error(),
+	}
+	return h.publisher.Publish(ctx, events.TopicPaymentDLQ, ev.OrderID, headers, payload)
+}
+
+func (h *Handler) publishResult(ctx context.Context, topic, evType, orderID string, success bool) error {
 	res := events.PaymentResult{
 		EventID:    uuid.NewString(),
 		OrderID:    orderID,

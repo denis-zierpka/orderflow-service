@@ -13,17 +13,11 @@ import (
 	"orderflow/internal/lifecycle"
 	"orderflow/internal/order"
 	"orderflow/internal/payment"
+	"orderflow/internal/resilience"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/redis/go-redis/v9"
 )
-
-// stubCharger always approves. Replaced by the real gateway client in Phase 3.
-type stubCharger struct{}
-
-func (stubCharger) Charge(ctx context.Context, orderID string, amountCents int64) error {
-	return nil
-}
 
 func main() {
 	cfg := config.Load()
@@ -54,11 +48,20 @@ func main() {
 	consumer := kafka.NewConsumer(cfg.KafkaBrokers, "payment-worker", events.TopicOrderCreated)
 	defer consumer.Close()
 
+	gateway := payment.NewGateway(cfg.GatewayURL)
+	runner := resilience.New(resilience.Config{
+		AttemptTimeout: 2 * time.Second,
+		MaxRetries:     2,
+		BreakerName:    "payment-gateway",
+		FailThreshold:  3,
+		OpenTimeout:    5 * time.Second,
+	})
+
 	handler := payment.NewHandler(
 		order.NewRepo(pool),
 		idempotency.NewStore(rdb, 24*time.Hour),
 		producer,
-		stubCharger{},
+		payment.NewResilientCharger(gateway, runner),
 	)
 
 	shutdownOps := lifecycle.ServeOps(cfg.HTTPAddr)
