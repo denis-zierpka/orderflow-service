@@ -8,6 +8,7 @@ import (
 	"time"
 
 	orderv1 "orderflow/gen/order/v1"
+	"orderflow/internal/cache"
 	"orderflow/internal/events"
 
 	"github.com/google/uuid"
@@ -23,10 +24,11 @@ type Service struct {
 	orderv1.UnimplementedOrderServiceServer
 	repo      *Repo
 	publisher Publisher
+	cache     *cache.Cache
 }
 
-func NewService(repo *Repo, publisher Publisher) *Service {
-	return &Service{repo: repo, publisher: publisher}
+func NewService(repo *Repo, publisher Publisher, c *cache.Cache) *Service {
+	return &Service{repo: repo, publisher: publisher, cache: c}
 }
 
 func (s *Service) CreateOrder(ctx context.Context, req *orderv1.CreateOrderRequest) (*orderv1.CreateOrderResponse, error) {
@@ -65,12 +67,24 @@ func (s *Service) GetOrder(ctx context.Context, req *orderv1.GetOrderRequest) (*
 		return nil, status.Error(codes.InvalidArgument, "invalid order id")
 	}
 
-	ord, err := s.repo.Get(ctx, id)
+	b, err := s.cache.GetOrSet(ctx, cache.OrderKey(id.String()), func(ctx context.Context) ([]byte, error) {
+		ord, err := s.repo.Get(ctx, id)
+		if err != nil {
+			return nil, err
+		}
+		return json.Marshal(ord)
+	})
 	if errors.Is(err, ErrNotFound) {
 		return nil, status.Error(codes.NotFound, "order not found")
 	}
 	if err != nil {
 		slog.Error("get order failed", "err", err)
+		return nil, status.Error(codes.Internal, "internal error")
+	}
+
+	var ord Order
+	if err := json.Unmarshal(b, &ord); err != nil {
+		slog.Error("decode cached order failed", "err", err)
 		return nil, status.Error(codes.Internal, "internal error")
 	}
 

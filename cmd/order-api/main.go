@@ -9,6 +9,7 @@ import (
 	"time"
 
 	orderv1 "orderflow/gen/order/v1"
+	"orderflow/internal/cache"
 	"orderflow/internal/config"
 	"orderflow/internal/events"
 	"orderflow/internal/interceptor"
@@ -20,6 +21,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	_ "github.com/jackc/pgx/v5/stdlib"
 	"github.com/pressly/goose/v3"
+	"github.com/redis/go-redis/v9"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/reflection"
 )
@@ -53,7 +55,10 @@ func main() {
 	producer := kafka.NewProducer(cfg.KafkaBrokers)
 	defer producer.Close()
 
-	svc := order.NewService(order.NewRepo(pool), producer)
+	rdb := redis.NewClient(&redis.Options{Addr: cfg.RedisAddr})
+	defer rdb.Close()
+
+	svc := order.NewService(order.NewRepo(pool), producer, cache.New(rdb, 5*time.Minute))
 
 	grpcServer := grpc.NewServer(
 		grpc.ChainUnaryInterceptor(

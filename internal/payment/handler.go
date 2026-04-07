@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"time"
 
+	"orderflow/internal/cache"
 	"orderflow/internal/events"
 	"orderflow/internal/idempotency"
 	"orderflow/internal/kafka"
@@ -27,10 +28,11 @@ type Handler struct {
 	idemp     *idempotency.Store
 	publisher Publisher
 	charger   Charger
+	cache     *cache.Cache
 }
 
-func NewHandler(repo *order.Repo, idemp *idempotency.Store, publisher Publisher, charger Charger) *Handler {
-	return &Handler{repo: repo, idemp: idemp, publisher: publisher, charger: charger}
+func NewHandler(repo *order.Repo, idemp *idempotency.Store, publisher Publisher, charger Charger, c *cache.Cache) *Handler {
+	return &Handler{repo: repo, idemp: idemp, publisher: publisher, charger: charger, cache: c}
 }
 
 func (h *Handler) Handle(ctx context.Context, msg kafka.Message) error {
@@ -79,6 +81,7 @@ func (h *Handler) succeed(ctx context.Context, id uuid.UUID, ev events.OrderCrea
 		slog.Info("order already terminal, skipping", "order_id", ev.OrderID)
 		return nil
 	}
+	h.invalidate(ctx, ev.OrderID)
 	return h.publishResult(ctx, events.TopicPaymentSucceeded, events.TypePaymentSucceeded, ev.OrderID, true)
 }
 
@@ -91,10 +94,17 @@ func (h *Handler) fail(ctx context.Context, id uuid.UUID, ev events.OrderCreated
 		slog.Info("order already terminal, skipping", "order_id", ev.OrderID)
 		return nil
 	}
+	h.invalidate(ctx, ev.OrderID)
 	if err := h.publishResult(ctx, events.TopicPaymentFailed, events.TypePaymentFailed, ev.OrderID, false); err != nil {
 		return err
 	}
 	return h.toDLQ(ctx, ev, cause)
+}
+
+func (h *Handler) invalidate(ctx context.Context, orderID string) {
+	if err := h.cache.Invalidate(ctx, cache.OrderKey(orderID)); err != nil {
+		slog.Warn("cache invalidate failed", "order_id", orderID, "err", err)
+	}
 }
 
 func (h *Handler) toDLQ(ctx context.Context, ev events.OrderCreated, cause error) error {

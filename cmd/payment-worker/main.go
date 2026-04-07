@@ -6,6 +6,7 @@ import (
 	"os"
 	"time"
 
+	"orderflow/internal/cache"
 	"orderflow/internal/config"
 	"orderflow/internal/events"
 	"orderflow/internal/idempotency"
@@ -62,6 +63,7 @@ func main() {
 		idempotency.NewStore(rdb, 24*time.Hour),
 		producer,
 		payment.NewResilientCharger(gateway, runner),
+		cache.New(rdb, 5*time.Minute),
 	)
 
 	shutdownOps := lifecycle.ServeOps(cfg.HTTPAddr)
