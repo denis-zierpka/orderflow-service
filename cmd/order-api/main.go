@@ -15,6 +15,7 @@ import (
 	"orderflow/internal/interceptor"
 	"orderflow/internal/kafka"
 	"orderflow/internal/lifecycle"
+	"orderflow/internal/obs"
 	"orderflow/internal/order"
 	"orderflow/migrations"
 
@@ -22,6 +23,7 @@ import (
 	_ "github.com/jackc/pgx/v5/stdlib"
 	"github.com/pressly/goose/v3"
 	"github.com/redis/go-redis/v9"
+	"go.opentelemetry.io/contrib/instrumentation/google.golang.org/grpc/otelgrpc"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/reflection"
 )
@@ -32,6 +34,13 @@ func main() {
 
 	ctx, stop := lifecycle.SignalContext()
 	defer stop()
+
+	shutdownTracer, err := obs.InitTracer(context.Background(), "order-api", cfg.OTLPEndpoint)
+	if err != nil {
+		slog.Error("init tracer failed", "err", err)
+		os.Exit(1)
+	}
+	defer shutdownTracer(context.Background())
 
 	if err := migrate(cfg.DBURL); err != nil {
 		slog.Error("migrate failed", "err", err)
@@ -61,6 +70,7 @@ func main() {
 	svc := order.NewService(order.NewRepo(pool), producer, cache.New(rdb, 5*time.Minute))
 
 	grpcServer := grpc.NewServer(
+		grpc.StatsHandler(otelgrpc.NewServerHandler()),
 		grpc.ChainUnaryInterceptor(
 			interceptor.RecoveryInterceptor,
 			interceptor.LoggingInterceptor,

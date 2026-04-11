@@ -12,6 +12,7 @@ import (
 	"orderflow/internal/kafka"
 	"orderflow/internal/lifecycle"
 	"orderflow/internal/notify"
+	"orderflow/internal/obs"
 
 	"github.com/redis/go-redis/v9"
 )
@@ -22,6 +23,13 @@ func main() {
 
 	ctx, stop := lifecycle.SignalContext()
 	defer stop()
+
+	shutdownTracer, err := obs.InitTracer(context.Background(), "notification-worker", cfg.OTLPEndpoint)
+	if err != nil {
+		slog.Error("init tracer failed", "err", err)
+		os.Exit(1)
+	}
+	defer shutdownTracer(context.Background())
 
 	rdb := redis.NewClient(&redis.Options{Addr: cfg.RedisAddr})
 	defer rdb.Close()

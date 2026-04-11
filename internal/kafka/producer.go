@@ -4,6 +4,8 @@ import (
 	"context"
 
 	"github.com/segmentio/kafka-go"
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/propagation"
 )
 
 type Producer struct {
@@ -22,6 +24,12 @@ func NewProducer(brokers []string) *Producer {
 }
 
 func (p *Producer) Publish(ctx context.Context, topic, key string, headers map[string]string, value []byte) error {
+	if headers == nil {
+		headers = map[string]string{}
+	}
+	// carry the trace context across the broker
+	otel.GetTextMapPropagator().Inject(ctx, propagation.MapCarrier(headers))
+
 	h := make([]kafka.Header, 0, len(headers))
 	for k, v := range headers {
 		h = append(h, kafka.Header{Key: k, Value: []byte(v)})
