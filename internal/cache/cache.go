@@ -5,9 +5,16 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/promauto"
 	"github.com/redis/go-redis/v9"
 	"golang.org/x/sync/singleflight"
 )
+
+var cacheRequests = promauto.NewCounterVec(prometheus.CounterOpts{
+	Name: "orderflow_cache_requests_total",
+	Help: "Cache lookups by result (hit or miss).",
+}, []string{"result"})
 
 type Cache struct {
 	rdb   *redis.Client
@@ -28,6 +35,7 @@ func OrderKey(id string) string {
 // load, so a cold key never stampedes the database.
 func (c *Cache) GetOrSet(ctx context.Context, key string, load func(context.Context) ([]byte, error)) ([]byte, error) {
 	if b, err := c.rdb.Get(ctx, key).Bytes(); err == nil {
+		cacheRequests.WithLabelValues("hit").Inc()
 		return b, nil
 	} else if err != redis.Nil {
 		slog.Warn("cache read failed, falling back to load", "key", key, "err", err)
@@ -35,8 +43,10 @@ func (c *Cache) GetOrSet(ctx context.Context, key string, load func(context.Cont
 
 	v, err, _ := c.group.Do(key, func() (any, error) {
 		if b, err := c.rdb.Get(ctx, key).Bytes(); err == nil {
+			cacheRequests.WithLabelValues("hit").Inc()
 			return b, nil
 		}
+		cacheRequests.WithLabelValues("miss").Inc()
 		b, err := load(ctx)
 		if err != nil {
 			return nil, err

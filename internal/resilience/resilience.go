@@ -6,8 +6,16 @@ import (
 	"time"
 
 	"github.com/cenkalti/backoff/v4"
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/promauto"
 	"github.com/sony/gobreaker/v2"
 )
+
+// breakerState: 0 closed, 1 half-open, 2 open (matches gobreaker's State values).
+var breakerState = promauto.NewGaugeVec(prometheus.GaugeOpts{
+	Name: "orderflow_breaker_state",
+	Help: "Circuit breaker state: 0 closed, 1 half-open, 2 open.",
+}, []string{"name"})
 
 type Config struct {
 	AttemptTimeout time.Duration
@@ -31,6 +39,7 @@ func New(cfg Config) *Runner {
 		},
 		OnStateChange: func(name string, from, to gobreaker.State) {
 			slog.Info("circuit breaker state change", "name", name, "from", from.String(), "to", to.String())
+			breakerState.WithLabelValues(name).Set(float64(to))
 		},
 	})
 	return &Runner{cfg: cfg, cb: cb}
