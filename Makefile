@@ -13,6 +13,9 @@ build:
 test:
 	go test -race ./...
 
+test-integration:
+	go test -race -tags integration ./...
+
 lint:
 	go vet ./...
 
