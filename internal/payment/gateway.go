@@ -30,7 +30,7 @@ func (g *Gateway) charge(ctx context.Context, orderID string) error {
 	}
 	defer resp.Body.Close()
 
-	if resp.StatusCode >= 500 {
+	if resp.StatusCode >= 400 {
 		return fmt.Errorf("gateway status %d", resp.StatusCode)
 	}
 	return nil
