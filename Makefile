@@ -1,4 +1,4 @@
-.PHONY: gen build test lint up down demo tidy
+.PHONY: gen build test test-integration lint up down demo tidy
 
 gen:
 	buf generate
